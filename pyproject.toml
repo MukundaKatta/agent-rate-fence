@@ -3,9 +3,9 @@ requires = ["hatchling>=1.24"]
 build-backend = "hatchling.build"
 
 [project]
-name = "token-budget-py"
+name = "agent-rate-fence"
 version = "0.1.0"
-description = "Thread-safe shared token + USD budget for concurrent LLM tasks. Raises BudgetExceeded on push past cap. Reserve/commit two-phase API for fan-out workloads. Zero runtime deps."
+description = "Per-key sliding-window rate limiter for multi-tenant agent deployments. Rate-limit by user_id, session_id, tenant_id, or any string key. Thread-safe, zero runtime deps."
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "MIT" }
@@ -13,12 +13,11 @@ authors = [{ name = "Mukunda Rao Katta", email = "mukunda.vjcs6@gmail.com" }]
 keywords = [
   "llm",
   "ai",
-  "budget",
-  "cost",
-  "concurrency",
-  "fan-out",
-  "agents",
   "rate-limit",
+  "sliding-window",
+  "multi-tenant",
+  "agents",
+  "concurrency",
 ]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -40,13 +39,12 @@ dependencies = []
 dev = ["pytest>=8.0", "ruff>=0.4"]
 
 [project.urls]
-Homepage = "https://github.com/MukundaKatta/token-budget-py"
-Issues = "https://github.com/MukundaKatta/token-budget-py/issues"
-Source = "https://github.com/MukundaKatta/token-budget-py"
-"Rust sibling" = "https://crates.io/crates/token-budget-pool"
+Homepage = "https://github.com/MukundaKatta/agent-rate-fence"
+Issues = "https://github.com/MukundaKatta/agent-rate-fence/issues"
+Source = "https://github.com/MukundaKatta/agent-rate-fence"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/token_budget"]
+packages = ["src/agent_rate_fence"]
 
 [tool.hatch.build.targets.sdist]
 include = ["/src", "/tests", "/README.md", "/LICENSE"]
