@@ -1,81 +1,88 @@
-# token-budget-py
+# agent-rate-fence
 
-[![PyPI](https://img.shields.io/pypi/v/token-budget-py.svg)](https://pypi.org/project/token-budget-py/)
-[![Python](https://img.shields.io/pypi/pyversions/token-budget-py.svg)](https://pypi.org/project/token-budget-py/)
-[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+Per-key sliding-window rate limiter for LLM agent operations.
 
-**Thread-safe shared token + USD budget for concurrent LLM tasks.**
-
-Fan-out workloads — agents, parallel summarizers, batch evals — race many
-tasks to consume from one shared budget. This library is a small,
-zero-dependency counter with two axes (tokens, USD) that returns
-`BudgetExceeded` when a record would push past a configured cap.
-
-Sibling to the Rust crate
-[`token-budget-pool`](https://crates.io/crates/token-budget-pool).
+Zero dependencies. Injectable clock for deterministic testing.
 
 ## Install
 
 ```bash
-pip install token-budget-py
+pip install agent-rate-fence
 ```
 
-## Use
+## Usage
 
 ```python
-from token_budget import BudgetPool, BudgetExceeded
+from agent_rate_fence import AgentRateFence, RateLimitExceeded
 
-pool = BudgetPool(token_cap=1_000_000, usd_cap=10.0)
+# 10 calls per 60 seconds per key
+fence = AgentRateFence(max_calls=10, window_seconds=60)
 
+if fence.allow("user:alice"):
+    result = call_llm(...)
+else:
+    print("Rate limited")
+
+# Or raise automatically
 try:
-    pool.record(tokens=1200, usd=0.0036)
-except BudgetExceeded as e:
-    # tell this worker to skip
-    print(f"out of budget: {e}")
+    fence.require("user:alice")
+    result = call_llm(...)
+except RateLimitExceeded as e:
+    print(f"Throttled: {e}")
 ```
 
-Two-phase commit (reserve before the LLM call, commit the actual usage):
+## API
+
+### `AgentRateFence(max_calls, window_seconds, *, clock=None)`
+
+| Parameter | Description |
+|-----------|-------------|
+| `max_calls` | Maximum calls per window per key. |
+| `window_seconds` | Sliding window size in seconds. |
+| `clock` | Optional `() -> float` for deterministic testing. |
+
+### Core
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `allow(key)` | `bool` | Check and record. Returns `False` if throttled. |
+| `require(key)` | `None` | Like `allow()` but raises `RateLimitExceeded`. |
+| `check(key)` | `bool` | Check without recording. |
+| `record(key)` | `None` | Record without checking. |
+
+### Queries
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `remaining(key)` | `int` | Remaining calls in current window. |
+| `used(key)` | `int` | Calls made in current window. |
+| `reset_at(key)` | `float \| None` | When the oldest call leaves the window. |
+| `keys()` | `list[str]` | Sorted list of all tracked keys. |
+
+### Management
+
+| Method | Returns | Description |
+|--------|---------|-------------|
+| `reset(key)` | `self` | Clear history for one key. |
+| `reset_all()` | `self` | Clear history for all keys. |
+
+## Testing with a fake clock
 
 ```python
-with pool.reserve(tokens=2000, usd=0.012) as r:
-    result = call_llm(prompt)
-    r.commit(tokens=result.usage.total_tokens, usd=result.cost_usd)
+class FakeClock:
+    def __init__(self): self.t = 0.0
+    def __call__(self): return self.t
+
+clock = FakeClock()
+fence = AgentRateFence(max_calls=2, window_seconds=10, clock=clock)
+
+fence.allow("k")  # t=0
+fence.allow("k")  # t=0
+assert fence.allow("k") is False  # throttled
+
+clock.t = 11  # advance past the window
+assert fence.allow("k") is True   # allowed again
 ```
-
-If the `with` block exits without `r.commit()` (e.g. the LLM call raised),
-the reservation is auto-released — no orphaned slots.
-
-Either axis is optional:
-
-```python
-only_tokens = BudgetPool(token_cap=500_000)        # USD unbounded
-only_usd    = BudgetPool(usd_cap=5.0)              # tokens unbounded
-unbounded   = BudgetPool()                         # both unbounded (counter only)
-```
-
-Atomic read of current state:
-
-```python
-snap = pool.snapshot()
-snap.tokens_used         # 1200
-snap.usd_remaining       # 9.9964
-snap.tokens_remaining    # 998800 (cap - used - reserved)
-```
-
-## What it does NOT do
-
-- No async runtime lock-in. Works under `asyncio`, `trio`, threads, sync.
-  The internal lock is a plain `threading.Lock` (held only for the
-  microseconds of a counter update).
-- No HTTP. Doesn't talk to any LLM provider.
-- No cost calculation. Wrap a cost calculator that returns USD per call
-  and feed the result into `record`. (See `claude-cost`, `openai-cost`,
-  `gemini-cost`, `bedrock-cost` on crates.io for Rust cost calculators
-  with the same authorship.)
-- No persistence. Counts live in process. For multi-process / multi-host
-  budgets, wrap a Redis or DB increment instead.
-- No automatic rollover. Call `pool.reset()` from your own cron / time
-  loop if you want a periodic window.
 
 ## License
 
