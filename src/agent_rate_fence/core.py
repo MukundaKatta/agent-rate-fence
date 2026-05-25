@@ -1,241 +1,275 @@
-"""Per-key sliding-window rate limiter for LLM agent operations.
+"""
+agent_rate_fence — per-key sliding-window rate limiting for agent loops.
 
-All timing is wall-clock based (``time.monotonic``).  The clock is
-injectable so tests run deterministically without sleeping.
-
-Example::
-
-    from agent_rate_fence import AgentRateFence
-
-    # Allow 10 calls per minute per key
-    fence = AgentRateFence(max_calls=10, window_seconds=60)
-
-    if fence.allow("user:alice"):
-        result = call_llm(...)
-    else:
-        raise ValueError("Rate limit exceeded for alice")
-
-    # Or raise automatically
-    fence.require("user:alice")   # raises RateLimitExceeded if over limit
-    result = call_llm(...)
+Limit how many times a tool (or any key) can be called within a time window.
+Zero dependencies (stdlib: collections, time).
 """
 
 from __future__ import annotations
 
 import time
 from collections import deque
-from typing import Callable
+from dataclasses import dataclass
+from typing import Any
 
+
+# ---------------------------------------------------------------------------
+# Exceptions
+# ---------------------------------------------------------------------------
 
 class RateLimitExceeded(Exception):
-    """Raised by :meth:`AgentRateFence.require` when the key is throttled.
+    """Raised when a rate limit is exceeded."""
 
-    Attributes:
-        key:        The rate-limited key.
-        max_calls:  The configured call limit.
-        window_seconds: The window size.
-    """
-
-    def __init__(self, key: str, max_calls: int, window_seconds: float) -> None:
+    def __init__(
+        self,
+        key: str,
+        limit: int,
+        window_seconds: float,
+        retry_after: float,
+    ) -> None:
         self.key = key
-        self.max_calls = max_calls
+        self.limit = limit
         self.window_seconds = window_seconds
+        self.retry_after = retry_after
         super().__init__(
-            f"Rate limit exceeded for '{key}': {max_calls} calls per {window_seconds}s"
+            f"Rate limit exceeded for {key!r}: {limit} per {window_seconds}s "
+            f"(retry after {retry_after:.2f}s)"
         )
 
 
-class AgentRateFence:
-    """Sliding-window rate limiter with per-key call tracking.
+# ---------------------------------------------------------------------------
+# Single-key fence
+# ---------------------------------------------------------------------------
 
-    Each key gets its own independent call history.  The window slides
-    forward in real time — old entries outside the window are pruned on
-    every ``allow``/``check``/``require`` call.
+class RateFence:
+    """
+    Sliding-window rate limiter for a single key or global limit.
 
-    Args:
-        max_calls:      Maximum number of allowed calls per window per key.
-        window_seconds: Size of the sliding window in seconds.
-        clock:          Callable returning the current time as a float.
-                        Defaults to ``time.monotonic``.  Inject a fake
-                        clock in tests for deterministic behaviour.
+    Usage::
+
+        fence = RateFence(limit=5, window_seconds=60)
+
+        if fence.acquire():
+            call_api()
+        else:
+            # rate limited; wait fence.retry_after() seconds
+    """
+
+    def __init__(self, limit: int, window_seconds: float) -> None:
+        """
+        Args:
+            limit: Max number of calls allowed within the window.
+            window_seconds: Length of the sliding window in seconds.
+        """
+        if limit <= 0:
+            raise ValueError("limit must be positive")
+        if window_seconds <= 0:
+            raise ValueError("window_seconds must be positive")
+        self.limit = limit
+        self.window_seconds = window_seconds
+        self._calls: deque[float] = deque()
+
+    def _evict_old(self, now: float) -> None:
+        cutoff = now - self.window_seconds
+        while self._calls and self._calls[0] <= cutoff:
+            self._calls.popleft()
+
+    def check(self) -> bool:
+        """
+        Return True if a call can be made without exceeding the limit.
+
+        Does NOT record the call.
+        """
+        now = time.monotonic()
+        self._evict_old(now)
+        return len(self._calls) < self.limit
+
+    def acquire(self, *, raise_on_limit: bool = False) -> bool:
+        """
+        Attempt to record a call.
+
+        Args:
+            raise_on_limit: If True, raises :class:`RateLimitExceeded`
+                            instead of returning False.
+
+        Returns:
+            True if the call was recorded (under limit).
+            False if over limit (and ``raise_on_limit`` is False).
+        """
+        now = time.monotonic()
+        self._evict_old(now)
+        if len(self._calls) < self.limit:
+            self._calls.append(now)
+            return True
+        if raise_on_limit:
+            raise RateLimitExceeded(
+                key="",
+                limit=self.limit,
+                window_seconds=self.window_seconds,
+                retry_after=self.retry_after(),
+            )
+        return False
+
+    def retry_after(self) -> float:
+        """
+        Return seconds to wait before the next call will succeed.
+
+        Returns 0.0 if currently under limit.
+        """
+        now = time.monotonic()
+        self._evict_old(now)
+        if len(self._calls) < self.limit:
+            return 0.0
+        # Oldest call in window + window_seconds = when it expires
+        oldest = self._calls[0]
+        return max(0.0, (oldest + self.window_seconds) - now)
+
+    def remaining(self) -> int:
+        """Return number of calls remaining in the current window."""
+        now = time.monotonic()
+        self._evict_old(now)
+        return max(0, self.limit - len(self._calls))
+
+    def used(self) -> int:
+        """Return number of calls made in the current window."""
+        now = time.monotonic()
+        self._evict_old(now)
+        return len(self._calls)
+
+    def reset(self) -> None:
+        """Clear all recorded calls."""
+        self._calls.clear()
+
+
+# ---------------------------------------------------------------------------
+# Per-key fence
+# ---------------------------------------------------------------------------
+
+@dataclass
+class _FenceSpec:
+    limit: int
+    window_seconds: float
+
+
+class PerKeyRateFence:
+    """
+    Per-key sliding-window rate limiter.
+
+    Usage::
+
+        fence = PerKeyRateFence(
+            limits={
+                "web_search": (5, 60),    # 5 calls per minute
+                "read_file": (20, 60),    # 20 per minute
+            },
+            default=(3, 60),              # all other keys: 3 per minute
+        )
+
+        if fence.acquire("web_search"):
+            result = web_search(query)
+        else:
+            # rate limited; wait fence.retry_after("web_search") seconds
     """
 
     def __init__(
         self,
-        max_calls: int,
-        window_seconds: float,
+        limits: dict[str, tuple[int, float]] | None = None,
         *,
-        clock: Callable[[], float] | None = None,
+        default: tuple[int, float] | None = None,
     ) -> None:
-        if max_calls < 1:
-            raise ValueError(f"max_calls must be >= 1, got {max_calls}")
-        if window_seconds <= 0:
-            raise ValueError(f"window_seconds must be > 0, got {window_seconds}")
-        self._max = max_calls
-        self._window = window_seconds
-        self._clock = clock or time.monotonic
-        # key -> deque of timestamps (oldest first)
-        self._history: dict[str, deque[float]] = {}
-
-    # ------------------------------------------------------------------
-    # Core API
-    # ------------------------------------------------------------------
-
-    def allow(self, key: str) -> bool:
-        """Check whether *key* is within the rate limit, and record the call.
-
-        If the call is allowed, it is **recorded** (counts against the limit).
-        If it is not allowed, nothing is recorded.
-
-        Args:
-            key: Arbitrary string identifying the resource or caller.
-
-        Returns:
-            ``True`` if the call is allowed; ``False`` if throttled.
         """
-        now = self._clock()
-        dq = self._get_dq(key)
-        self._prune(dq, now)
-        if len(dq) >= self._max:
-            return False
-        dq.append(now)
-        return True
-
-    def require(self, key: str) -> None:
-        """Like :meth:`allow`, but raises on throttle.
-
         Args:
-            key: Arbitrary string identifying the resource or caller.
-
-        Raises:
-            RateLimitExceeded: If the key is currently throttled.
+            limits: ``{key: (limit, window_seconds)}`` mapping.
+            default: Default ``(limit, window_seconds)`` for unlisted keys.
+                     If None, unlisted keys are unconstrained.
         """
-        if not self.allow(key):
-            raise RateLimitExceeded(key, self._max, self._window)
+        self._specs: dict[str, _FenceSpec] = {}
+        if limits:
+            for key, (lim, win) in limits.items():
+                self._specs[key] = _FenceSpec(limit=lim, window_seconds=win)
+        self._default: _FenceSpec | None = None
+        if default is not None:
+            self._default = _FenceSpec(limit=default[0], window_seconds=default[1])
+        # Per-key RateFence instances (lazy)
+        self._fences: dict[str, RateFence] = {}
+
+    def _get_fence(self, key: str) -> RateFence | None:
+        if key not in self._fences:
+            spec = self._specs.get(key) or self._default
+            if spec is None:
+                return None  # unconstrained
+            self._fences[key] = RateFence(limit=spec.limit, window_seconds=spec.window_seconds)
+        return self._fences[key]
 
     def check(self, key: str) -> bool:
-        """Check whether *key* is within the rate limit **without** recording.
-
-        Args:
-            key: Arbitrary string to check.
-
-        Returns:
-            ``True`` if a call would be allowed right now; ``False`` if
-            the key is currently throttled.
         """
-        now = self._clock()
-        dq = self._get_dq(key)
-        self._prune(dq, now)
-        return len(dq) < self._max
+        Return True if a call to *key* is currently under its limit.
 
-    def record(self, key: str) -> None:
-        """Record a call without checking the limit.
-
-        Useful when the call already happened externally but you still want
-        to track it against the window.
-
-        Args:
-            key: Arbitrary string identifying the resource or caller.
+        Returns True for unconstrained keys.
         """
-        now = self._clock()
-        dq = self._get_dq(key)
-        self._prune(dq, now)
-        dq.append(now)
+        fence = self._get_fence(key)
+        if fence is None:
+            return True
+        return fence.check()
 
-    # ------------------------------------------------------------------
-    # Queries
-    # ------------------------------------------------------------------
-
-    def remaining(self, key: str) -> int:
-        """Return how many more calls *key* can make in the current window.
-
-        Args:
-            key: Key to query.
-
-        Returns:
-            Number of remaining calls (>= 0).
+    def acquire(self, key: str, *, raise_on_limit: bool = False) -> bool:
         """
-        now = self._clock()
-        dq = self._get_dq(key)
-        self._prune(dq, now)
-        return max(0, self._max - len(dq))
+        Attempt to record a call to *key*.
+
+        Returns True if allowed, False if rate-limited.
+        """
+        fence = self._get_fence(key)
+        if fence is None:
+            return True
+        if raise_on_limit:
+            ok = fence.acquire(raise_on_limit=False)
+            if not ok:
+                raise RateLimitExceeded(
+                    key=key,
+                    limit=fence.limit,
+                    window_seconds=fence.window_seconds,
+                    retry_after=fence.retry_after(),
+                )
+            return True
+        return fence.acquire()
+
+    def retry_after(self, key: str) -> float:
+        """Seconds to wait before the next call to *key* will succeed."""
+        fence = self._get_fence(key)
+        if fence is None:
+            return 0.0
+        return fence.retry_after()
+
+    def remaining(self, key: str) -> int | None:
+        """Calls remaining for *key*. None if key is unconstrained."""
+        fence = self._get_fence(key)
+        if fence is None:
+            return None
+        return fence.remaining()
 
     def used(self, key: str) -> int:
-        """Return how many calls *key* has made in the current window.
+        """Calls made for *key* in the current window."""
+        fence = self._get_fence(key)
+        if fence is None:
+            return 0
+        return fence.used()
+
+    def reset(self, key: str | None = None) -> None:
+        """
+        Reset recorded calls.
 
         Args:
-            key: Key to query.
+            key: Reset a specific key; reset all if None.
         """
-        now = self._clock()
-        dq = self._get_dq(key)
-        self._prune(dq, now)
-        return len(dq)
+        if key is None:
+            for f in self._fences.values():
+                f.reset()
+        elif key in self._fences:
+            self._fences[key].reset()
 
-    def reset_at(self, key: str) -> float | None:
-        """Return the wall-clock time (from :attr:`clock`) when the oldest
-        call leaves the window, or ``None`` if no calls have been made.
-
-        Args:
-            key: Key to query.
-        """
-        dq = self._get_dq(key)
-        if not dq:
-            return None
-        return dq[0] + self._window
-
-    # ------------------------------------------------------------------
-    # Management
-    # ------------------------------------------------------------------
-
-    def reset(self, key: str) -> AgentRateFence:
-        """Clear the call history for *key*.
-
-        Args:
-            key: Key to reset.
-
-        Returns:
-            ``self`` for chaining.
-        """
-        self._history.pop(key, None)
-        return self
-
-    def reset_all(self) -> AgentRateFence:
-        """Clear the call history for all keys.
-
-        Returns:
-            ``self`` for chaining.
-        """
-        self._history.clear()
-        return self
-
-    def keys(self) -> list[str]:
-        """Return a sorted list of all keys that have call history."""
-        return sorted(self._history.keys())
-
-    @property
-    def max_calls(self) -> int:
-        """The configured call limit per window."""
-        return self._max
-
-    @property
-    def window_seconds(self) -> float:
-        """The configured window size in seconds."""
-        return self._window
-
-    # ------------------------------------------------------------------
-    # Internals
-    # ------------------------------------------------------------------
-
-    def _get_dq(self, key: str) -> deque[float]:
-        if key not in self._history:
-            self._history[key] = deque()
-        return self._history[key]
-
-    def _prune(self, dq: deque[float], now: float) -> None:
-        """Remove timestamps older than ``now - window_seconds``."""
-        cutoff = now - self._window
-        while dq and dq[0] <= cutoff:
-            dq.popleft()
-
-    def __repr__(self) -> str:
-        return f"AgentRateFence(max_calls={self._max}, window_seconds={self._window})"
+    def summary(self) -> dict[str, Any]:
+        """Return usage summary for all keys that have been accessed."""
+        return {
+            key: {"used": f.used(), "remaining": f.remaining(), "limit": f.limit}
+            for key, f in self._fences.items()
+        }

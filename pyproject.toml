@@ -1,39 +1,23 @@
 [build-system]
-requires = ["hatchling"]
-build-backend = "hatchling.build"
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-rate-fence"
 version = "0.1.0"
-description = "Per-key sliding-window rate limiter for LLM agent operations"
+description = "Per-key sliding-window rate limiting for agent loops — limit tool calls per time window. Zero dependencies."
 readme = "README.md"
-license = { file = "LICENSE" }
-requires-python = ">=3.9"
-dependencies = []
-keywords = ["agent", "llm", "rate-limit", "throttle", "sliding-window"]
+license = {text = "MIT"}
+requires-python = ">=3.10"
+keywords = ["agents", "llm", "rate-limiting", "sliding-window", "tool-calls"]
 classifiers = [
-    "Development Status :: 3 - Alpha",
-    "Intended Audience :: Developers",
-    "License :: OSI Approved :: MIT License",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.9",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
-    "Programming Language :: Python :: 3.12",
-    "Topic :: Software Development :: Libraries",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
 ]
 
-[project.optional-dependencies]
-dev = ["pytest>=7", "ruff>=0.4"]
+[project.urls]
+Homepage = "https://github.com/MukundaKatta/agent-rate-fence"
 
-[tool.hatch.build.targets.wheel]
-packages = ["src/agent_rate_fence"]
-
-[tool.ruff]
-line-length = 88
-
-[tool.ruff.lint]
-select = ["E", "F", "I", "UP"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
+[tool.setuptools.packages.find]
+where = ["src"]
