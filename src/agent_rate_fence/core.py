@@ -12,10 +12,10 @@ from collections import deque
 from dataclasses import dataclass
 from typing import Any
 
-
 # ---------------------------------------------------------------------------
 # Exceptions
 # ---------------------------------------------------------------------------
+
 
 class RateLimitExceeded(Exception):
     """Raised when a rate limit is exceeded."""
@@ -40,6 +40,7 @@ class RateLimitExceeded(Exception):
 # ---------------------------------------------------------------------------
 # Single-key fence
 # ---------------------------------------------------------------------------
+
 
 class RateFence:
     """
@@ -144,6 +145,7 @@ class RateFence:
 # ---------------------------------------------------------------------------
 # Per-key fence
 # ---------------------------------------------------------------------------
+
 
 @dataclass
 class _FenceSpec:

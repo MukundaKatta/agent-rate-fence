@@ -12,12 +12,37 @@ requires-python = ">=3.10"
 keywords = ["agents", "llm", "rate-limiting", "sliding-window", "tool-calls"]
 classifiers = [
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3 :: Only",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
+    "Typing :: Typed",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Intended Audience :: Developers",
 ]
+
+[project.optional-dependencies]
+# The test suite uses only the standard library (``unittest``); ``dev`` just
+# pulls in the linter used in CI.
+dev = ["ruff>=0.5"]
 
 [project.urls]
 Homepage = "https://github.com/MukundaKatta/agent-rate-fence"
+Repository = "https://github.com/MukundaKatta/agent-rate-fence"
+Issues = "https://github.com/MukundaKatta/agent-rate-fence/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+agent_rate_fence = ["py.typed"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP"]
